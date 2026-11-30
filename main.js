@@ -91,7 +91,8 @@
         master.gain.setTargetAtTime(LEVEL, now, slow ? 1.1 : 0.6);
       } else {
         master.gain.setTargetAtTime(0, now, 0.3);
-        susT = setTimeout(() => { if (!audible() && ctx.state === 'running') ctx.suspend(); }, 2600);
+        // полностью останавливаем только по кнопке: на iPhone «разбудить» звук без касания нельзя
+        if (!on) susT = setTimeout(() => { if (!on && ctx.state === 'running') ctx.suspend(); }, 2600);
       }
     };
     return {
@@ -104,6 +105,7 @@
       setBusy(b) { if (busy === b) return; busy = b; if (on) apply(!b); },
       setHidden(h) { hidden = h; if (on) apply(false); },
       isOn: () => on,
+      active: () => audible(),
       onChange: (fn) => listeners.add(fn),
       /* полосы как у треков: низ, середина, верх (0..1) */
       bands() {
@@ -322,7 +324,7 @@
         el.style.transform = `scaleY(${eq.v[i].toFixed(3)})`;
       });
     });
-    return !!b || moving;
+    return !!b || moving || amb.active();
   });
 
   /* ---------- первый экран: живая волна ---------- */
@@ -407,7 +409,7 @@
         if (Math.abs(ys[i] - t) > 0.1) moving = true;
         el.style.transform = `translate3d(0, ${ys[i].toFixed(2)}px, 0)`;
       });
-      return moving || !!b || nx > -9999;
+      return moving || !!b || nx > -9999 || amb.active();
     });
   }
 
@@ -687,7 +689,7 @@
         if (Math.abs(ys[i] - t) > 0.01) moving = true;
         p.style.transform = `translateY(${ys[i].toFixed(3)}px)`;
       });
-      return moving || !!b || mx >= 0;
+      return moving || !!b || mx >= 0 || amb.active();
     });
   });
 

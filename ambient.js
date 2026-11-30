@@ -108,6 +108,7 @@
     let next = ctx.currentTime + 0.05, idx = 0;
     return {
       schedule(until) {
+        if (next < ctx.currentTime) next = ctx.currentTime + 0.05; // вкладка спала — не играем пропущенное разом
         while (next < until) {
           const c = CHORDS[idx % CHORDS.length];
           const per = 0.05 / c.notes.length * 2.2;
