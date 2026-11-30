@@ -11,6 +11,21 @@
   const fmt = (s) => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
   const lerp = (a, b, t) => a + (b - a) * t;
 
+  /* медиа идёт с CDN (jsDelivr), если он недоступен — тихо переключаемся на сам GitHub Pages */
+  const CDN_RE = /^https:\/\/cdn\.jsdelivr\.net\/gh\/[^/]+\/[^/@]+@[^/]+\//;
+  const fallback = (el, after) => {
+    const swap = () => {
+      const s = el.currentSrc || el.src || '';
+      if (!CDN_RE.test(s)) return;
+      el.src = s.replace(CDN_RE, '');
+      if (el.poster && CDN_RE.test(el.poster)) el.poster = el.poster.replace(CDN_RE, '');
+      el.load();
+      if (after) after();
+    };
+    el.addEventListener('error', swap);
+    if (el.error) swap();
+  };
+
   /* ---------- общий цикл кадров ---------- */
   const jobs = new Set();
   let rafId = 0;
@@ -198,6 +213,7 @@
   /* ---------- видео ---------- */
   const heroV = $('.hv');
   if (heroV) {
+    fallback(heroV, () => heroV.play().catch(() => {}));
     new IntersectionObserver(([en]) => {
       if (en.isIntersecting) heroV.play().catch(() => {});
       else heroV.pause();
@@ -242,6 +258,7 @@
       release() { toPreview(); },
     };
     box._ctl = ctl;
+    fallback(v, () => { if (inView || mode === 'sound') v.play().catch(() => {}); });
     const sync = () => {
       box.classList.toggle('sound', mode === 'sound');
       box.classList.toggle('playing', mode === 'sound' && !v.paused);
@@ -319,6 +336,7 @@
       audio = new Audio();
       audio.preload = 'auto';
       audio.src = row.dataset.src;
+      fallback(audio, () => { if (current === ctl) audio.play().catch(() => {}); });
       audio.addEventListener('play', () => { row.classList.add('on'); btn.setAttribute('aria-label', 'Пауза'); showNp(); wake(); refreshCursor(); });
       audio.addEventListener('pause', () => { row.classList.remove('on'); btn.setAttribute('aria-label', 'Слушать'); showNp(); wake(); refreshCursor(); });
       audio.addEventListener('ended', () => { try { audio.currentTime = 0; } catch (_) {} if (current === ctl) current = null; draw(); timeEl.textContent = fmt(dur); });
