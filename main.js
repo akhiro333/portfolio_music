@@ -1,4 +1,4 @@
-/* akhiro — портфолио. Без библиотек. Один общий rAF-цикл, который спит, когда ничего не двигается. */
+/* 3UP · Арсений Ткачев — портфолио. Без библиотек. Один общий rAF-цикл, который спит, когда ничего не двигается. */
 (() => {
   'use strict';
   const $ = (s, r = document) => r.querySelector(s);
@@ -10,6 +10,7 @@
   const ALPHA = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
   const fmt = (s) => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
   const lerp = (a, b, t) => a + (b - a) * t;
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
   /* медиа идёт с CDN (jsDelivr), если он недоступен — тихо переключаемся на сам GitHub Pages */
   const CDN_RE = /^https:\/\/cdn\.jsdelivr\.net\/gh\/[^/]+\/[^/@]+@[^/]+\//;
@@ -49,8 +50,84 @@
     const e = envOf(key);
     if (!e) return [0.5, 0.5, 0.5];
     const f = t * DATA.fps, i = Math.floor(f), k = f - i, n = e[0].length - 1;
-    const a = Math.min(Math.max(i, 0), n), b = Math.min(a + 1, n);
+    const a = clamp(i, 0, n), b = Math.min(a + 1, n);
     return e.map((arr) => lerp(arr[a], arr[b], k));
+  };
+
+  /* ---------- фоновая музыка ---------- */
+  const amb = (() => {
+    const LEVEL = 0.8;
+    let ctx = null, master = null, an = null, eng = null, susT = 0;
+    let on = false, busy = false, hidden = false;
+    const freq = new Uint8Array(128);
+    const listeners = new Set();
+    const init = () => {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC || !window.AmbientEngine) return false;
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (_) {}
+      ctx = new AC({ latencyHint: 'playback' });
+      const bus = ctx.createGain();
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -20; comp.ratio.value = 2.5; comp.attack.value = 0.05; comp.release.value = 0.5;
+      master = ctx.createGain(); master.gain.value = 0;
+      an = ctx.createAnalyser(); an.fftSize = 256; an.smoothingTimeConstant = 0.84;
+      bus.connect(comp).connect(master).connect(an).connect(ctx.destination);
+      eng = window.AmbientEngine(ctx, bus);
+      eng.schedule(ctx.currentTime + 2);
+      setInterval(() => { if (ctx.state === 'running') eng.schedule(ctx.currentTime + 2); }, 500);
+      return true;
+    };
+    const audible = () => on && !busy && !hidden;
+    const apply = (slow) => {
+      listeners.forEach((fn) => fn(on));
+      wake();
+      if (!ctx) return;
+      clearTimeout(susT);
+      const now = ctx.currentTime;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setValueAtTime(master.gain.value, now);
+      if (audible()) {
+        if (ctx.state !== 'running') ctx.resume();
+        master.gain.setTargetAtTime(LEVEL, now, slow ? 1.1 : 0.6);
+      } else {
+        master.gain.setTargetAtTime(0, now, 0.3);
+        susT = setTimeout(() => { if (!audible() && ctx.state === 'running') ctx.suspend(); }, 2600);
+      }
+    };
+    return {
+      toggle() {
+        if (!ctx && !init()) return;
+        on = !on;
+        if (on && ctx.state !== 'running') ctx.resume();
+        apply(false);
+      },
+      setBusy(b) { if (busy === b) return; busy = b; if (on) apply(!b); },
+      setHidden(h) { hidden = h; if (on) apply(false); },
+      isOn: () => on,
+      onChange: (fn) => listeners.add(fn),
+      /* полосы как у треков: низ, середина, верх (0..1) */
+      bands() {
+        if (!ctx || ctx.state !== 'running' || !audible()) return null;
+        an.getByteFrequencyData(freq);
+        const avg = (a, b) => { let s = 0; for (let i = a; i < b; i++) s += freq[i]; return s / (b - a) / 255; };
+        return [clamp(avg(1, 5) * 1.6, 0, 1), clamp(avg(5, 20) * 2, 0, 1), clamp(avg(20, 60) * 3, 0, 1)];
+      },
+      spectrum() {
+        if (!ctx || ctx.state !== 'running' || !audible()) return null;
+        an.getByteFrequencyData(freq);
+        return freq;
+      },
+    };
+  })();
+
+  /* кто сейчас звучит (видео со звуком, треки) — фоновая музыка уступает им место */
+  const sounding = new Set();
+  let busyT = 0;
+  const setSounding = (who, playing) => {
+    if (playing) sounding.add(who); else sounding.delete(who);
+    clearTimeout(busyT);
+    if (sounding.size) amb.setBusy(true);
+    else busyT = setTimeout(() => amb.setBusy(sounding.size > 0), 700);
   };
 
   /* ---------- появление ---------- */
@@ -71,6 +148,17 @@
   };
   $$('.sp').forEach(prepLines);
 
+  /* имя на первом экране: по буквам */
+  const heroName = $('.hero-name');
+  const nameChars = [];
+  if (heroName) {
+    let k = 0;
+    $$('.hn-l', heroName).forEach((line) => {
+      line.innerHTML = Array.from(line.textContent).map((c) => `<span class="ch" style="--i:${k++}"><span class="chi">${c}</span></span>`).join('');
+      $$('.chi', line).forEach((el) => nameChars.push(el));
+    });
+  }
+
   const revealIO = new IntersectionObserver((entries) => {
     let n = 0;
     entries.forEach((en) => {
@@ -83,13 +171,17 @@
   }, { rootMargin: '0px 0px -8% 0px', threshold: 0.12 });
   $$('.rv, .sp').forEach((el) => { if (!el.closest('.hero')) revealIO.observe(el); });
 
+  let heroShown = false;
   const heroIn = () => {
+    if (heroShown) return;
+    heroShown = true;
     root.classList.add('loaded');
-    $$('.hero .sp').forEach((el, i) => { el.style.setProperty('--d', (0.25 + i * 0.18) + 's'); el.classList.add('in'); });
+    $$('.hero .sp').forEach((el, i) => { el.style.setProperty('--d', (0.1 + i * 0.15) + 's'); el.classList.add('in'); });
+    if (heroName) heroName.classList.add('in');
   };
-  if (document.readyState === 'complete') requestAnimationFrame(heroIn);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => requestAnimationFrame(heroIn));
   else addEventListener('load', () => requestAnimationFrame(heroIn), { once: true });
-  setTimeout(heroIn, 1600); // если что-то грузится долго, не держим экран пустым
+  setTimeout(heroIn, 1200);
 
   /* ---------- шапка: прячется при прокрутке вниз ---------- */
   const hud = $('.hud');
@@ -140,16 +232,6 @@
   };
   if (!reduce) setInterval(() => { if (!document.hidden) rollTo(STATUS[(stI = (stI + 1) % STATUS.length)]); }, 3400);
 
-  /* на телефоне имя в логотипе само меняется на «Арсений Трачев» и обратно */
-  const logo = $('.logo');
-  if (!finePointer && !reduce) {
-    setInterval(() => {
-      if (document.hidden) return;
-      logo.classList.add('alt');
-      setTimeout(() => logo.classList.remove('alt'), 2600);
-    }, 6500);
-  }
-
   /* ---------- единый «кто сейчас звучит» ---------- */
   let current = null;
   const claim = (who) => { if (current && current !== who) current.release(); current = who; };
@@ -185,6 +267,7 @@
     const link = t.closest('a, button, .tr-name');
     if (vid && !t.closest('.fs')) { setLabel(vid._ctl ? vid._ctl.label() : 'Смотреть со звуком'); cur.classList.remove('link'); }
     else if (wv && tr && tr._ctl) { setLabel(tr._ctl.hoverLabel(), true); cur.classList.remove('link'); }
+    else if (t.closest('.hero-wave')) { setLabel(amb.isOn() ? 'Выключить звук' : 'Включить звук', true); cur.classList.remove('link'); }
     else { setLabel(''); cur.classList.toggle('link', !!link); }
   };
   if (finePointer) {
@@ -210,16 +293,125 @@
     });
   } else cur.drop();
 
-  /* ---------- видео ---------- */
-  const heroV = $('.hv');
-  if (heroV) {
-    fallback(heroV, () => heroV.play().catch(() => {}));
-    new IntersectionObserver(([en]) => {
-      if (en.isIntersecting) heroV.play().catch(() => {});
-      else heroV.pause();
-    }).observe(heroV);
+  /* ---------- кнопки звука ---------- */
+  const sndBtns = $$('.snd-tg, .hero-snd');
+  const heroSndT = $('.hs-t');
+  sndBtns.forEach((b) => b.addEventListener('click', () => amb.toggle()));
+  amb.onChange((on) => {
+    sndBtns.forEach((b) => { b.setAttribute('aria-pressed', String(on)); b.classList.toggle('on', on); });
+    if (heroSndT) heroSndT.textContent = on ? 'Выключить звук' : 'Включить звук';
+    refreshCursor();
+  });
+
+  /* что звучит прямо сейчас — для эквалайзеров, волны и логотипа */
+  let npTrack = null;
+  const liveBands = () => {
+    if (npTrack && !npTrack.paused()) return npTrack.bands();
+    return amb.bands();
+  };
+
+  const eqs = $$('.eq').map((el) => ({ bars: $$('i', el), v: [0.2, 0.2, 0.2, 0.2] }));
+  jobs.add((now) => {
+    const b = amb.bands();
+    let moving = false;
+    eqs.forEach((eq) => {
+      eq.bars.forEach((el, i) => {
+        const t = b ? 0.15 + 0.85 * clamp([b[0], b[1], b[2], (b[0] + b[1]) / 2][i] * (0.75 + 0.25 * Math.sin(now / 160 + i * 1.7)) * 1.6, 0, 1) : 0.2;
+        eq.v[i] = lerp(eq.v[i], t, 0.35);
+        if (Math.abs(eq.v[i] - t) > 0.005) moving = true;
+        el.style.transform = `scaleY(${eq.v[i].toFixed(3)})`;
+      });
+    });
+    return !!b || moving;
+  });
+
+  /* ---------- первый экран: живая волна ---------- */
+  const hero = $('.hero');
+  const wave = $('.hero-wave');
+  if (wave) {
+    const ctx = wave.getContext('2d');
+    let W = 0, H = 0, dpr = 1, n = 0, hs = new Float32Array(0), heroOn = true;
+    let mx = -1, pull = 0;
+    const layout = () => {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = wave.clientWidth; H = wave.clientHeight;
+      wave.width = Math.round(W * dpr); wave.height = Math.round(H * dpr);
+      const step = W < 600 ? 6 : 8;
+      n = Math.max(30, Math.floor(W / step));
+      hs = new Float32Array(n).fill(0.05);
+      wake();
+    };
+    new ResizeObserver(layout).observe(wave);
+    new IntersectionObserver(([en]) => { heroOn = en.isIntersecting; if (heroOn) wake(); }).observe(wave);
+    hero.addEventListener('pointermove', (e) => { const r = wave.getBoundingClientRect(); mx = e.clientX - r.left; wake(); }, { passive: true });
+    hero.addEventListener('pointerleave', () => { mx = -1; });
+    hero.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') mx = -1; });
+    hero.addEventListener('pointercancel', () => { mx = -1; });
+    wave.addEventListener('click', () => amb.toggle());
+
+    jobs.add((now) => {
+      if (!heroOn || !W) return false;
+      const t = now / 1000;
+      const spec = amb.spectrum();
+      pull = lerp(pull, mx >= 0 ? 1 : 0, 0.08);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      const step = W / n, bw = W < 600 ? 2 : 2.5, mid = H / 2;
+      for (let i = 0; i < n; i++) {
+        const x = i * step + step / 2;
+        let h = reduce ? 0.07 : 0.05 + 0.035 * (Math.sin(t * 1.3 + i * 0.31) * 0.5 + 0.5) + 0.025 * Math.sin(t * 0.6 - i * 0.12);
+        if (spec) {
+          const d = Math.abs(i - (n - 1) / 2) / ((n - 1) / 2);
+          const bin = 1 + Math.floor(Math.pow(d, 1.35) * 52);
+          h += Math.pow(Math.min(1, spec[bin] / 255 * 1.35), 1.25) * 0.9;
+        }
+        let g = 0;
+        if (pull > 0.01 && mx >= 0) { const dx = (x - mx) / (W < 600 ? 60 : 110); g = Math.exp(-dx * dx) * 0.5 * pull; h += g; }
+        hs[i] = lerp(hs[i], clamp(h, 0.03, 1), 0.22);
+        const bh = hs[i] * (H - 2);
+        ctx.fillStyle = g > 0.12 ? '#0050ff' : '#0d0d0d';
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x - bw / 2, mid - bh / 2, bw, bh, bw / 2); else ctx.rect(x - bw / 2, mid - bh / 2, bw, bh);
+        ctx.fill();
+      }
+      return !reduce || !!spec || pull > 0.01;
+    });
   }
 
+  /* имя: буквы приподнимаются у курсора и качаются под музыку */
+  if (nameChars.length && !reduce) {
+    let nOn = true, nx = -9999, ny = -9999;
+    const ys = nameChars.map(() => 0);
+    new IntersectionObserver(([en]) => { nOn = en.isIntersecting; if (nOn) wake(); }).observe(heroName);
+    hero.addEventListener('pointermove', (e) => { nx = e.clientX; ny = e.clientY; wake(); }, { passive: true });
+    hero.addEventListener('pointerleave', () => { nx = ny = -9999; wake(); });
+    hero.addEventListener('pointerup', (e) => { if (e.pointerType !== 'mouse') { nx = ny = -9999; wake(); } });
+    let centers = [];
+    const measure = () => { centers = nameChars.map((el) => { const r = el.parentNode.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2 + scrollY, r.height]; }); };
+    addEventListener('resize', measure);
+    if (document.fonts) document.fonts.ready.then(measure); else measure();
+    jobs.add((now) => {
+      if (!nOn) return false;
+      if (!centers.length) measure();
+      const b = liveBands();
+      let moving = false;
+      nameChars.forEach((el, i) => {
+        const [cx, cy, h] = centers[i] || [0, 0, 100];
+        let t = 0;
+        if (nx > -9999) {
+          const dx = (nx - cx) / (h * 0.7), dy = (ny - (cy - scrollY)) / (h * 1.1);
+          t -= Math.exp(-(dx * dx + dy * dy)) * h * 0.09;
+        }
+        if (b) t -= (b[0] * 0.7 + b[1] * 0.3) * h * 0.05 * (0.5 + 0.5 * Math.sin(now / 260 + i * 0.85));
+        ys[i] = lerp(ys[i], t, 0.12);
+        if (Math.abs(ys[i] - t) > 0.1) moving = true;
+        el.style.transform = `translate3d(0, ${ys[i].toFixed(2)}px, 0)`;
+      });
+      return moving || !!b || nx > -9999;
+    });
+  }
+
+  /* ---------- видео ---------- */
   const loadIO = new IntersectionObserver((entries) => {
     entries.forEach((en) => {
       if (!en.isIntersecting) return;
@@ -263,6 +455,7 @@
       box.classList.toggle('sound', mode === 'sound');
       box.classList.toggle('playing', mode === 'sound' && !v.paused);
       sndT.textContent = mode === 'sound' ? (v.paused ? 'Пауза' : 'Звук включён') : 'Смотреть со звуком';
+      setSounding(ctl, mode === 'sound' && !v.paused);
       if (cursor.target && box.contains(cursor.target)) refreshCursor();
     };
     const toPreview = () => {
@@ -314,7 +507,6 @@
   const np = $('.np');
   const npT = $('.np-t');
   const npBars = $$('.np-eq i');
-  let npTrack = null;
 
   const hash = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 
@@ -337,9 +529,9 @@
       audio.preload = 'auto';
       audio.src = row.dataset.src;
       fallback(audio, () => { if (current === ctl) audio.play().catch(() => {}); });
-      audio.addEventListener('play', () => { row.classList.add('on'); btn.setAttribute('aria-label', 'Пауза'); showNp(); wake(); refreshCursor(); });
-      audio.addEventListener('pause', () => { row.classList.remove('on'); btn.setAttribute('aria-label', 'Слушать'); showNp(); wake(); refreshCursor(); });
-      audio.addEventListener('ended', () => { try { audio.currentTime = 0; } catch (_) {} if (current === ctl) current = null; draw(); timeEl.textContent = fmt(dur); });
+      audio.addEventListener('play', () => { row.classList.add('on'); btn.setAttribute('aria-label', 'Пауза'); setSounding(ctl, true); showNp(); wake(); refreshCursor(); });
+      audio.addEventListener('pause', () => { row.classList.remove('on'); btn.setAttribute('aria-label', 'Слушать'); setSounding(ctl, false); showNp(); wake(); refreshCursor(); });
+      audio.addEventListener('ended', () => { try { audio.currentTime = 0; } catch (_) {} if (current === ctl) current = null; setSounding(ctl, false); draw(); timeEl.textContent = fmt(dur); });
       return audio;
     };
     const ctl = {
@@ -391,7 +583,7 @@
         const w = weights[i];
         const mix = lv[0] * w[0] + lv[1] * w[1] + lv[2] * w[2];
         let h = bars[i] * lerp(1, 0.28 + 1.0 * mix, live);
-        h = Math.min(1, Math.max(0.06, h)) * (H - 2);
+        h = clamp(h, 0.06, 1) * (H - 2);
         if (active && fx <= played) ctx.fillStyle = accent ? '#0050ff' : '#0d0d0d';
         else if (hoverX >= 0 && fx <= hoverX / W) ctx.fillStyle = accent ? 'rgba(0,80,255,.45)' : '#9a9a9a';
         else ctx.fillStyle = accent ? 'rgba(0,80,255,.2)' : '#d4d4d4';
@@ -418,7 +610,7 @@
 
     const seekFrom = (e) => {
       const r = canvas.getBoundingClientRect();
-      const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+      const f = clamp((e.clientX - r.left) / r.width, 0, 1);
       ensure();
       const go = () => { try { audio.currentTime = f * (audio.duration || dur); } catch (_) {} draw(); timeEl.textContent = fmt(f * dur); };
       if (audio.readyState >= 1) go(); else audio.addEventListener('loadedmetadata', go, { once: true });
@@ -453,65 +645,52 @@
   };
   np.addEventListener('click', () => { if (npTrack) npTrack.toggle(); });
   np.addEventListener('transitionend', () => { if (!np.classList.contains('on')) np.hidden = true; });
-  const eq = [0.2, 0.2, 0.2, 0.2];
+  const npV = [0.2, 0.2, 0.2, 0.2];
   jobs.add((now) => {
     if (!npTrack || npTrack.paused()) return false;
     const b = npTrack.bands();
     const t = [b[0], b[1], b[2], (b[0] + b[1]) / 2 * (0.7 + 0.3 * Math.sin(now / 90))];
     npBars.forEach((el, i) => {
-      eq[i] = lerp(eq[i], 0.15 + 0.85 * t[i], 0.5);
-      el.style.transform = `scaleY(${eq[i].toFixed(3)})`;
+      npV[i] = lerp(npV[i], 0.15 + 0.85 * t[i], 0.5);
+      el.style.transform = `scaleY(${npV[i].toFixed(3)})`;
     });
     return true;
   });
 
-  /* ---------- подвал: буквы качаются за курсором и под музыку ---------- */
-  const ftLogo = $('.ft-logo');
-  const ftW = $('.ft-w');
-  if (ftW) {
-    ftW.innerHTML = Array.from(ftW.textContent).map((c) => `<span class="ch">${c}</span>`).join('');
-    const chars = $$('.ch', ftW);
-    const fit = () => {
-      ftLogo.style.fontSize = '100px';
-      const w = ftW.getBoundingClientRect().width;
-      const avail = ftLogo.clientWidth;
-      if (w) ftLogo.style.fontSize = (100 * avail / w * 0.985).toFixed(2) + 'px';
-    };
-    fit();
-    if (document.fonts) document.fonts.ready.then(fit);
-    let fitT;
-    addEventListener('resize', () => { clearTimeout(fitT); fitT = setTimeout(fit, 120); });
-
-    let ftOn = false, mx = -1;
-    const ys = chars.map(() => 0);
-    new IntersectionObserver(([en]) => { ftOn = en.isIntersecting; if (ftOn) wake(); }).observe(ftLogo);
-    ftLogo.addEventListener('pointermove', (e) => { mx = e.clientX; wake(); });
-    ftLogo.addEventListener('pointerleave', () => { mx = -1; wake(); });
-    if (!reduce) jobs.add((now) => {
-      if (!ftOn) return false;
-      const fs = parseFloat(ftLogo.style.fontSize) || 200;
-      const playing = current && current.bands && !current.paused();
-      const b = playing ? current.bands() : null;
+  /* ---------- логотип 3UP: пиксели «3» пританцовывают под звук, в подвале — ещё и за курсором ---------- */
+  $$('.lg').forEach((lg) => {
+    const svg = $('svg', lg);
+    const parts = $$('path', svg);
+    const big = lg.classList.contains('ft-logo');
+    const ys = parts.map(() => 0);
+    let on = true, mx = -1;
+    new IntersectionObserver(([en]) => { on = en.isIntersecting; if (on) wake(); }).observe(lg);
+    if (big) {
+      lg.addEventListener('pointermove', (e) => { const r = svg.getBoundingClientRect(); mx = (e.clientX - r.left) / r.width * 101; wake(); }, { passive: true });
+      lg.addEventListener('pointerleave', () => { mx = -1; wake(); });
+    }
+    const cx = parts.map((p) => { try { const bb = p.getBBox(); return bb.x + bb.width / 2; } catch (_) { return 50; } });
+    if (reduce) return;
+    jobs.add((now) => {
+      if (!on) return false;
+      const b = liveBands();
       let moving = false;
-      chars.forEach((ch, i) => {
+      parts.forEach((p, i) => {
+        const block = p.classList.contains('lg-b');
         let t = 0;
-        if (mx >= 0) {
-          const r = ch.getBoundingClientRect();
-          const d = (mx - (r.left + r.width / 2)) / (fs * 0.55);
-          t -= Math.exp(-d * d) * fs * 0.09;
+        if (b) {
+          if (block) t -= (b[i % 3] * 0.8 + 0.2 * b[0]) * (big ? 1.1 : 0.9) * (0.5 + 0.5 * Math.sin(now / 200 + i * 1.3));
+          else t -= (b[0] * 0.7 + b[1] * 0.3) * (big ? 0.8 : 0.5) * (0.5 + 0.5 * Math.sin(now / 280 + i));
         }
-        if (b) t -= (b[0] * 0.75 + b[1] * 0.25) * fs * 0.05 * (0.55 + 0.45 * Math.sin(now / 240 + i * 0.9));
-        ys[i] = lerp(ys[i], t, 0.14);
-        if (Math.abs(ys[i] - t) > 0.1) moving = true;
-        ch.style.transform = `translate3d(0, ${ys[i].toFixed(2)}px, 0)`;
+        if (big && mx >= 0) { const d = (mx - cx[i]) / 14; t -= Math.exp(-d * d) * 2.5; }
+        ys[i] = lerp(ys[i], t, 0.16);
+        if (Math.abs(ys[i] - t) > 0.01) moving = true;
+        p.style.transform = `translateY(${ys[i].toFixed(3)}px)`;
       });
       return moving || !!b || mx >= 0;
     });
-  }
-
-  /* при уходе со вкладки — тишина у фоновых превью */
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { if (heroV) heroV.pause(); }
-    else if (heroV && heroV.getBoundingClientRect().bottom > 0) heroV.play().catch(() => {});
   });
+
+  /* при уходе со вкладки — тишина */
+  document.addEventListener('visibilitychange', () => amb.setHidden(document.hidden));
 })();
